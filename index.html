@@ -1,0 +1,175 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Caja de ritmo</title>
+<meta name="claude:search" content="Juego de ritmo de dos carriles. Cargas tu propia canción, se generan las notas y las tocas con F y J o con el dedo. Estilo neón.">
+<style>
+:root{box-sizing:border-box;padding:env(safe-area-inset-top,0) 0 env(safe-area-inset-bottom,0);color-scheme:dark}
+*{box-sizing:inherit}
+html,body{margin:0;height:100%}
+body{background:#07001a;color:#f4f1ff;font:16px 'Pixelify Sans',system-ui,sans-serif;display:flex;flex-direction:column;align-items:center}
+header{width:min(100%,440px);padding:8px;display:flex;flex-wrap:wrap;gap:8px;align-items:center}
+input,select,button{font:inherit;color:inherit;background:#12052e;border:2px solid #00f0ff;box-shadow:0 0 10px #00f0ff;padding:6px;max-width:100%}
+#info{width:100%;display:flex;justify-content:space-between;min-height:1.4em}
+canvas{flex:1;min-height:0;width:min(100%,440px);border:3px solid #b44dff;box-shadow:0 0 18px #b44dff,inset 0 0 30px #b44dff66;touch-action:none}
+#info{text-shadow:0 0 8px #ff2bd6}
+</style>
+<link href="https://fonts.googleapis.com/css2?family=Pixelify+Sans&display=swap" rel="stylesheet">
+</head>
+<body>
+<header>
+<input type="file" id="archivo" accept="audio/*" aria-label="Elige tu canción">
+<select id="dif" aria-label="Dificultad"><option value="0.4">Fácil</option><option value="0.25" selected>Normal</option><option value="0.14">Difícil</option></select>
+<button id="jugar" disabled>Jugar</button>
+<button id="pausa" disabled>Pausa</button>
+<div id="info"><span id="msg">Elige una canción para empezar</span><span id="pts"></span></div>
+</header>
+<canvas id="c"></canvas>
+<script>
+// ===== TU ZONA: cambia esto y mira qué pasa =====
+const TECLAS = ['f','j'];
+const COLORES = ['#ff2bd6','#00f0ff'];
+const VELOCIDAD = 0.55;   // alturas de pantalla por segundo
+const DESFASE = 0;        // segundos; súbelo si las notas llegan antes que la música
+function juzgar(diferencia){          // diferencia en segundos, sin signo
+  if (diferencia < 0.05) return {texto:'Perfecto', puntos:300};
+  if (diferencia < 0.12) return {texto:'Bien', puntos:100};
+  return null;                        // fuera de rango
+}
+// ================================================
+
+const $ = id => document.getElementById(id);
+const c = $('c'), g = c.getContext('2d');
+let ctx, buffer, fuente, inicio = 0, notas = [], puntos = 0, combo = 0, activo = false, aviso = '';
+const luz = [0,0];
+
+$('archivo').onchange = async e => {
+  const f = e.target.files[0];
+  if (!f) return;
+  detener();
+  $('jugar').disabled = true;
+  $('msg').textContent = 'Leyendo la canción…';
+  try {
+    ctx = ctx || new AudioContext();
+    buffer = await ctx.decodeAudioData(await f.arrayBuffer());
+    $('jugar').disabled = false;
+    $('msg').textContent = 'Lista. Pulsa Jugar';
+  } catch {
+    $('msg').textContent = 'No pude leer ese archivo. Prueba con un MP3 o WAV';
+  }
+};
+
+// Busca golpes: momentos donde el volumen sube de repente
+function crearNotas(separacion){
+  const d = buffer.getChannelData(0), paso = 1024, seg = paso / buffer.sampleRate;
+  const energia = [], agudos = [];
+  for (let i = 0; i + paso <= d.length; i += paso){
+    let e = 0, cruces = 0;
+    for (let j = i; j < i + paso; j++){
+      e += d[j] * d[j];
+      if (j && (d[j] >= 0) !== (d[j-1] >= 0)) cruces++;
+    }
+    energia.push(Math.sqrt(e / paso)); agudos.push(cruces);
+  }
+  const subida = energia.map((e,i) => Math.max(0, e - (energia[i-1] || 0)));
+  const lista = []; let ultimo = -9, carril = 0;
+  for (let i = 1; i < subida.length - 1; i++){
+    const zona = subida.slice(Math.max(0,i-20), i+20);
+    const media = zona.reduce((a,b) => a+b, 0) / zona.length;
+    const t = i * seg;
+    if (subida[i] > media*1.6 + 0.005 && subida[i] >= subida[i-1] && subida[i] >= subida[i+1] && t - ultimo >= separacion){
+      let nuevo = agudos[i] > 50 ? 1 : 0;
+      if (nuevo === carril && lista.length % 3 === 0) nuevo = 1 - nuevo;
+      carril = nuevo; ultimo = t;
+      lista.push({t, carril, usada:false});
+    }
+  }
+  return lista;
+}
+
+const reloj = () => ctx.currentTime - inicio - DESFASE;
+
+function detener(){
+  activo = false;
+  if (fuente){ fuente.onended = null; fuente.stop(); fuente = null; }
+  $('pausa').disabled = true; $('pausa').textContent = 'Pausa';
+}
+
+$('jugar').onclick = async () => {
+  detener();
+  await ctx.resume();
+  notas = crearNotas(+$('dif').value);
+  puntos = combo = 0; aviso = '';
+  fuente = ctx.createBufferSource();
+  fuente.buffer = buffer; fuente.connect(ctx.destination);
+  inicio = ctx.currentTime + 2;
+  fuente.start(inicio);
+  fuente.onended = () => { detener(); $('msg').textContent = 'Fin. Pulsa Jugar para repetir'; };
+  activo = true; $('pausa').disabled = false;
+  $('msg').textContent = notas.length + ' notas';
+  $('jugar').blur();
+};
+
+$('pausa').onclick = () => {
+  const correr = ctx.state === 'running';
+  correr ? ctx.suspend() : ctx.resume();
+  $('pausa').textContent = correr ? 'Seguir' : 'Pausa';
+};
+
+function golpear(k){
+  luz[k] = 1;
+  if (!activo || ctx.state !== 'running') return;
+  const ahora = reloj();
+  const n = notas.find(n => !n.usada && n.carril === k && Math.abs(n.t - ahora) < 0.12);
+  const r = n && juzgar(Math.abs(n.t - ahora));
+  if (!r) return;
+  n.usada = true; combo++; puntos += r.puntos; aviso = r.texto;
+}
+
+addEventListener('keydown', e => {
+  const k = TECLAS.indexOf(e.key.toLowerCase());
+  if (k >= 0 && !e.repeat){ e.preventDefault(); golpear(k); }
+});
+c.addEventListener('pointerdown', e => {
+  const r = c.getBoundingClientRect();
+  golpear(Math.max(0, Math.min(1, Math.floor((e.clientX - r.left) / r.width * 2))));
+});
+
+function dibujar(){
+  const w = c.clientWidth, h = c.clientHeight;
+  if (c.width !== w || c.height !== h){ c.width = w; c.height = h; }
+  const ancho = w/2, linea = h*0.84;
+  g.clearRect(0,0,w,h);
+  for (let k = 0; k < 2; k++){
+    g.shadowColor = COLORES[k]; g.shadowBlur = 20;
+    g.fillStyle = COLORES[k];
+    g.globalAlpha = 0.07 + luz[k]*0.3; g.fillRect(k*ancho, 0, ancho-2, h);
+    g.globalAlpha = 1; g.fillRect(k*ancho+6, linea+10, ancho-14, 4);
+    g.textAlign = 'center'; g.font = '22px "Pixelify Sans", sans-serif';
+    g.fillText(TECLAS[k].toUpperCase(), k*ancho + ancho/2, linea+44);
+    luz[k] *= 0.85;
+  }
+  if (activo){
+    const ahora = reloj();
+    for (const n of notas){
+      if (n.usada) continue;
+      if (ahora - n.t > 0.12){ n.usada = true; combo = 0; aviso = 'Fallo'; continue; }
+      const y = linea - (n.t - ahora) * VELOCIDAD * h;
+      if (y < -20) break;
+      g.fillStyle = g.shadowColor = COLORES[n.carril]; g.shadowBlur = 28;
+      g.fillRect(n.carril*ancho+6, y-9, ancho-14, 18);
+    }
+    g.fillStyle = '#fff'; g.shadowColor = '#b44dff'; g.textAlign = 'center';
+    g.font = '30px "Pixelify Sans", sans-serif';
+    g.fillText(aviso, w/2, h*0.4);
+    if (combo > 1) g.fillText('x' + combo, w/2, h*0.4 + 38);
+  }
+  $('pts').textContent = puntos ? puntos + ' pts' : '';
+  requestAnimationFrame(dibujar);
+}
+dibujar();
+</script>
+</body>
+</html>
